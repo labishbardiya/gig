@@ -2,6 +2,12 @@
 
 Hey GIG is a university glasses prototype with a Raspberry Pi capture unit, a Mac glasses display, a Samsung tablet companion, and a backend that will move from the Mac to the lab RTX PC.
 
+## Vishwakarma Awards 2026–27 • Stage 3
+
+The [GIG equipment-readiness drill](https://github.com/labishbardiya/GIG-Assistance-and-Training/tree/prototype/readiness-drill#start-the-bench) is the team's supervised training application for entry **VK26-AU-HCI-0032**. It runs locally in a browser and pairs an equipment check with the trainee's declaration and an instructor-reviewed clip.
+
+This repository contains the glasses platform and Android companion. To try the companion, download the [v0.6.6 Android APK](https://github.com/labishbardiya/gig/releases/download/v0.6.6/hey-gig-android.apk) and connect it to your own running Hey GIG backend. The [Android setup guide](tablet/README.md) covers pairing and the [release page](https://github.com/labishbardiya/gig/releases/tag/v0.6.6) includes the checksum.
+
 | Milestone | Demonstration |
 | --- | --- |
 | 1. Hardware and live feeds | See both physical cameras on the Mac, hear a test phrase through the Pi-paired earbuds, verify microphone input, and complete a 20-minute bench run. |
