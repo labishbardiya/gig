@@ -142,7 +142,7 @@ export class VoiceSession {
       this.capturing = this.preroll.splice(0);
       this.quiet = 0;
       this.turn++;
-      this.options.interrupt();
+      this.turnContext = this.options.interrupt();
       this.options.status('Listening…');
       return;
     }
@@ -153,7 +153,7 @@ export class VoiceSession {
     this.capturing = null;
     this.loud = 0;
     if (blocks.length - this.quiet >= 10) {
-      this.pending = { blocks, turn: this.turn, ended: performance.now() };
+      this.pending = { blocks, turn: this.turn, ended: performance.now(), context: this.turnContext };
       this.drain();
     } else if (!this.busy) this.options.status('Listening locally');
   }
@@ -166,7 +166,7 @@ export class VoiceSession {
         const item = this.pending;
         this.pending = null;
         this.options.status('Working…');
-        const result = await this.options.upload(wave(item.blocks, this.context.sampleRate), this.life.signal);
+        const result = await this.options.upload(wave(item.blocks, this.context.sampleRate), this.life.signal, item.context);
         if (!this.life.signal.aborted && this.turn === item.turn) {
           this.options.reply(result, item.ended);
           this.options.status('Listening locally');

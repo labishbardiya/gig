@@ -17,6 +17,7 @@ TOKEN_URL = 'https://oauth2.googleapis.com/token'
 REFRESH_FILENAME = 'google-drive-refresh-token'
 _refresh_lock = Lock()
 _cached_token = None
+_cached_status_failure = None
 
 _UPLOAD_PATH = '/upload/drive/v3/files'
 _UPLOAD_URL = f'https://www.googleapis.com{_UPLOAD_PATH}?uploadType=resumable&fields=id,webViewLink'
@@ -24,6 +25,10 @@ _UPLOAD_URL = f'https://www.googleapis.com{_UPLOAD_PATH}?uploadType=resumable&fi
 
 class DriveUploadError(ValueError):
     """A Drive upload could not be completed."""
+
+
+class DriveAuthorizationError(DriveUploadError):
+    """The OAuth grant needs the owner to approve again."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -90,14 +95,19 @@ def _fetch_token(credentials):
         finally:
             error.close()
         if rejected:
-            raise DriveUploadError('Google Drive access expired or was revoked. Reconnect Drive on the Mac.') from None
+            raise DriveAuthorizationError('Google Drive access expired or was revoked. Reconnect Drive on the Mac.') from None
         raise DriveUploadError('Google Drive could not renew access. Try again or reconnect on the Mac.') from None
     except (OSError, ValueError, KeyError, TypeError):
         raise DriveUploadError('Google Drive could not renew access. Try again or reconnect on the Mac.') from None
 
 
+def _remember_token(credentials, token, expires, now):
+    global _cached_token, _cached_status_failure
+    _cached_token = (credentials, token, now + expires - min(60, expires / 2))
+    _cached_status_failure = None
+
+
 def drive_access_token():
-    global _cached_token
     credentials = _refresh_credentials()
     if not credentials:
         return _legacy_token()
@@ -106,8 +116,33 @@ def drive_access_token():
         if _cached_token and _cached_token[0] == credentials and now < _cached_token[2]:
             return _cached_token[1]
         token, expires = _fetch_token(credentials)
-        _cached_token = (credentials, token, now + expires - min(60, expires / 2))
+        _remember_token(credentials, token, expires, now)
         return token
+
+
+def drive_connection_status():
+    """Check a configured refresh grant without uploading a document."""
+    global _cached_status_failure
+    credentials = _refresh_credentials()
+    if not credentials:
+        if _legacy_token():
+            return 'ready', 'A manual Drive access token is saved. It may need replacement when it expires.'
+        return 'needs_setup', 'Authorize Google Drive on the Hey GIG backend.'
+    with _refresh_lock:
+        now = time.monotonic()
+        if _cached_token and _cached_token[0] == credentials and now < _cached_token[2]:
+            return 'ready', 'Google Drive OAuth is authorized.'
+        if (_cached_status_failure and _cached_status_failure[0] == credentials
+                and now < _cached_status_failure[1]):
+            return _cached_status_failure[2]
+        try:
+            token, expires = _fetch_token(credentials)
+        except DriveUploadError as error:
+            status = ('needs_setup' if isinstance(error, DriveAuthorizationError) else 'unavailable', str(error))
+            _cached_status_failure = (credentials, time.monotonic() + 45, status)
+            return status
+        _remember_token(credentials, token, expires, now)
+        return 'ready', 'Google Drive OAuth is authorized.'
 
 
 def _view_url(result):

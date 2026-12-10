@@ -9,7 +9,7 @@ from typing import Literal
 from uuid import uuid4
 
 from gig.calls import local_api_key
-from gig.drive import drive_configured
+from gig.drive import drive_configured, drive_connection_status
 from gig.messaging import telegram_configured
 from gig.provider_setup import read_private_value
 from gig.connector_gateway import SPOTIFY_SETUP, spotify_uri
@@ -100,6 +100,12 @@ class RoutinePlanner:
         ]
         if not catalog:
             return entries
+        # The explicit Connectors screen verifies OAuth without running a provider action.
+        drive_status, drive_reason = drive_connection_status()
+        for entry in entries:
+            if entry['id'] == 'drive':
+                entry.update(ready=drive_status == 'ready', status=drive_status, reason=drive_reason)
+                break
         available = {entry['id']: entry for entry in entries if entry['id'] != 'anythingmcp'}
         gateway_tools = next(entry for entry in entries if entry['id'] == 'anythingmcp')['tools']
         catalog_entries = json.loads(Path(__file__).with_name('connector_catalog.json').read_text())['entries']
@@ -111,13 +117,15 @@ class RoutinePlanner:
             if entry is None:
                 available[slug] = {'id': slug, 'label': label, 'description': description,
                                    'category': category, 'setup_url': url, 'tools': tools,
-                                   'ready': bool(tools), 'status': 'ready' if tools else 'needs_setup'}
+                                   'ready': bool(tools), 'status': 'ready' if tools else 'needs_setup',
+                                   'reason': 'Read tools are available.' if tools else
+                                   'Configure this service in AnythingMCP and allow its read tools on the backend.'}
             else:
                 entry.setdefault('setup_url', url)
                 entry['category'] = category
         setup = {
-            'drive': 'https://github.com/labishbardiya/hey-gig#google-drive',
-            'telegram': 'https://github.com/labishbardiya/hey-gig#send-telegram-messages-to-contacts',
+            'drive': 'https://github.com/labishbardiya/gig#set-up-live-provider-credentials',
+            'telegram': 'https://github.com/labishbardiya/gig#set-up-live-provider-credentials',
             'maps': 'https://developers.google.com/maps/documentation/routes/get-api-key',
             'calls': 'https://github.com/CALLE-AI',
         }

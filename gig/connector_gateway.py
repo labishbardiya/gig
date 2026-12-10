@@ -188,7 +188,9 @@ class ConnectorGateway:
                     raise ValueError('The gateway no longer exposes this as a read-only tool.')
                 if not self._accepts_inputs(tools[tool_name].inputSchema, arguments):
                     raise ValueError('The connector tool inputs do not match its schema.')
-                result = await client.call_tool(tool_name, arguments)
+                result = await client.call_tool(tool_name, arguments, raise_on_error=False)
+                if result.is_error:
+                    raise ValueError('The provider rejected the connector request. Check its connection settings.')
                 return result.structured_content if result.structured_content is not None else [
                     item.text for item in result.content if getattr(item, 'type', None) == 'text'
                 ]

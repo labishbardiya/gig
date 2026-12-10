@@ -36,6 +36,7 @@ from gig.ocr import MAX_PAGES, searchable_document, searchable_pdf
 from gig.personal_memory import PersonalMemory, memory_command
 from gig.voice import decode_microphone, synthesize_assistant, synthesize_readout, transcribe_conversation
 from gig.voice_control import voice_proposal
+from gig.voice_approvals import VoiceApprovals
 from gig.voice_jobs import VoiceJobs
 from gig.messaging import _telegram_token
 from gig.telegram_chat import TelegramChat, telegram_request
@@ -113,20 +114,20 @@ class Frames:
             timestamp, jpeg = self.data.get(camera, (0, None))
             return (timestamp, jpeg) if timestamp > previous else None
 
-    def save_latest(self, captures, *, camera_epoch=None):
+    def save_latest(self, captures, *, camera_epoch=None, camera='reading'):
         with self.lock:
             if self.capture['camera']:
                 raise PermissionError('The camera is paused.')
             if camera_epoch is not None and camera_epoch != self.epochs['camera']:
                 raise PermissionError('Camera privacy changed. Ask again to take a photo.')
-            frame = self.data.get('reading')
+            frame = self.data.get(camera)
             if not frame or time.monotonic() - frame[0] >= 5:
                 raise ValueError('Wait for a live camera frame before taking a photo.')
             return captures.add(frame[1])
 
-    def vision_frames(self):
+    def vision_frames(self, camera='reading'):
         with self.lock:
-            return self.history.recent('reading')
+            return self.history.recent(camera)
 
 
 PAGE = Path(__file__).with_name('hud.html').read_bytes()
@@ -147,6 +148,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
     deliveries = Deliveries(library) if library else None
     contacts = ContactOutbox(library) if library else None
     voice_jobs = VoiceJobs(library, deliveries) if library else None
+    voice_approvals = VoiceApprovals(library, calls, deliveries, contacts, voice_jobs) if library else None
     memory = PersonalMemory(library) if library else None
     frames = Frames(library)
     oled = (0, None)
@@ -173,7 +175,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
     if library:
         threading.Thread(target=index_saved_documents, daemon=True).start()
 
-    def capture_command(command, *, allowed=True, camera_privacy=None):
+    def capture_command(command, *, allowed=True, camera_privacy=None, voice_anchor=None):
         if not CAPTURE_COMMAND.fullmatch(command.strip()):
             return None
         if not allowed:
@@ -182,7 +184,8 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
             return {'answer': 'The camera is paused.'}
         try:
             photo = frames.save_latest(
-                captures, camera_epoch=camera_privacy['epoch'] if camera_privacy else None)
+                captures, camera_epoch=camera_privacy['epoch'] if camera_privacy else None,
+                camera=voice_anchor[2] if voice_anchor and len(voice_anchor) > 2 else 'reading')
         except (PermissionError, ValueError) as error:
             return {'answer': str(error)}
         except (OSError, sqlite3.Error):
@@ -197,7 +200,8 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
             return assistant_reply(text, 'hey-gig-shared', allow_camera=source != 'telegram',
                                    telegram_owner=owner, **kwargs)
 
-        result = capture_command(command, allowed=source == 'app', camera_privacy=kwargs.get('voice_privacy'))
+        result = capture_command(command, allowed=source == 'app', camera_privacy=kwargs.get('voice_privacy'),
+                                 voice_anchor=kwargs.get('voice_anchor'))
         if result is None:
             result = memory_command(memory, command)
         # Finish any existing slot-filling draft through the original handler.
@@ -334,7 +338,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
         if not re.fullmatch(r'[A-Za-z0-9-]{1,64}', session):
             raise ValueError('Invalid conversation ID.')
         if session != 'hey-gig-shared' and captures:
-            photo = capture_command(command, allowed=allow_camera, camera_privacy=voice_privacy)
+            photo = capture_command(command, allowed=allow_camera, camera_privacy=voice_privacy, voice_anchor=voice_anchor)
             if photo is not None:
                 return photo
         if session == 'hey-gig-shared' and re.fullmatch(
@@ -518,7 +522,8 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
         if not vision_slot.acquire(blocking=False):
             raise VisionUnavailable('Another camera question is running. Try again shortly.')
         try:
-            return answer_live(question, frames.vision_frames, voice_anchor=voice_anchor,
+            camera = voice_anchor[2] if voice_anchor and len(voice_anchor) > 2 else 'reading'
+            return answer_live(question, lambda: frames.vision_frames(camera), voice_anchor=voice_anchor,
                                privacy_ok=lambda: frames.privacy('camera') == privacy)
         finally:
             vision_slot.release()
@@ -605,6 +610,11 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                     return self.reply(400, b'Invalid event cursor.')
                 return self.json_reply({'cursor': voice_jobs.event_cursor(),
                                         'events': voice_jobs.events(after=int(after)) if after else []})
+            if voice_approvals and self.path == '/voice/approvals':
+                try:
+                    return self.json_reply(voice_approvals.review(self.conversation_id()))
+                except ValueError as error:
+                    return self.reply(400, str(error).encode())
             if voice_jobs and self.path == '/voice/plan':
                 try:
                     return self.json_reply(voice_jobs.current(self.conversation_id()))
@@ -853,6 +863,9 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                     result = memory.delete(data.get('key')) if data.get('delete') is True else memory.set(
                         data.get('key'), data.get('value'))
                     return self.json_reply(result)
+                if self.path == '/voice/approvals':
+                    result = voice_approvals.decide(owner, data.get('context'), data.get('decision'))
+                    return self.json_reply(result)
                 if self.path == '/voice/decision':
                     result = voice_jobs.decide(owner, data.get('revision'), data.get('document'), data.get('decision'))
                     return self.json_reply(result)
@@ -1008,17 +1021,31 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                 if privacy['paused']:
                     return self.reply(423, b'Microphone paused by privacy control.')
                 camera_privacy = frames.privacy('camera')
+                camera = 'scene' if tablet_audio and self.headers.get('X-GIG-Voice-View') == 'scene' else 'reading'
+                anchor = (time.monotonic(), frames.vision_frames(camera), camera)
                 if tablet_audio:
                     if self.headers.get('X-GIG-Privacy-Epoch') != privacy['epoch']:
                         return self.reply(423, b'Microphone paused by privacy control.')
-                    anchor = (time.monotonic(), frames.vision_frames())
                     command = transcribe_conversation(decode_microphone(self.read_microphone()))
                 else:
                     command = voice.listen(privacy['epoch'])
-                    anchor = (time.monotonic(), frames.vision_frames())
+                    anchor = (time.monotonic(), frames.vision_frames(camera), camera)
                 if frames.privacy('microphone') != privacy:
                     return self.reply(423, b'Voice stopped by privacy control.')
-                result = self.assistant_reply(command, anchor, camera_privacy)
+                spoken = voice_approvals.parse(command) if tablet_audio and voice_approvals else None
+                if spoken:
+                    try:
+                        with frames.lock:
+                            if frames.capture['microphone'] or frames.epochs['microphone'] != privacy['epoch']:
+                                return self.reply(423, b'Voice stopped by privacy control.')
+                            result = voice_approvals.decide(
+                                self.conversation_id(), self.headers.get('X-GIG-Approval-Context'), *spoken)
+                    except ValueError as error:
+                        result = {'answer': str(error)}
+                    if self.conversation_id() == 'hey-gig-shared':
+                        library.add_turn('app', command, result['answer'])
+                else:
+                    result = self.assistant_reply(command, anchor, camera_privacy)
                 result['transcript'] = command
                 if frames.privacy('microphone') == privacy:
                     try:
@@ -1215,7 +1242,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                 return self.voice_reply()
             if library and self.path == '/voice/read':
                 return self.voice_readout_reply()
-            if library and self.path in ('/voice/decision', '/voice/announce', '/live/offer',
+            if library and self.path in ('/voice/decision', '/voice/approvals', '/voice/announce', '/live/offer',
                                          '/live/stop', '/assistant/preferences'):
                 return self.voice_control_reply()
             if library and self.path in (

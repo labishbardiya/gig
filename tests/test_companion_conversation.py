@@ -161,6 +161,24 @@ class SharedConversationTests(unittest.TestCase):
                 self.assertIn('New app question', payload['text'])
                 self.assertIn('New app answer', payload['text'])
 
+    def test_telegram_incoming_poll_survives_outgoing_mirror_error(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        library = Library(temp + '/library.db')
+        library.claim_telegram_update(0)
+        with patch.dict(os.environ, {'GIG_TELEGRAM_OWNER_CHAT_ID': '12345'}):
+            adapter = TelegramChat(library, lambda text, source: {'answer': 'Fixture answer'})
+        update = {'update_id': 1, 'message': {
+            'chat': {'type': 'private', 'id': 12345}, 'text': 'Fixture question',
+        }}
+        with patch('gig.telegram_chat._telegram_token', return_value='test-key'), \
+                patch.object(adapter, 'mirror_tablet_turn', side_effect=OSError), \
+                patch('gig.telegram_chat.telegram_request', side_effect=[[update], {}]) as request, \
+                self.assertLogs('gig.telegram_chat', level='WARNING'):
+            adapter.step()
+        self.assertEqual([call.args[1] for call in request.call_args_list], ['getUpdates', 'sendMessage'])
+        self.assertEqual(request.call_args.args[2]['text'], 'Fixture answer')
+        self.assertEqual(library.telegram_offset(), 2)
+
     def test_workspace_context_recalls_related_older_turns(self):
         from gig.calls import Calls
         from gig.delivery import Deliveries

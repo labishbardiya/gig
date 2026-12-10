@@ -1,6 +1,8 @@
 package org.heygig.companion;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
@@ -8,6 +10,7 @@ import android.view.Gravity;
 import android.view.Surface;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.view.SurfaceHolder;
 import android.view.WindowManager;
@@ -33,6 +36,8 @@ public final class WideCameraActivity extends Activity {
     private PeerConnection peer;
     private VideoTrack track;
     private TextView status;
+    private WideVoiceChat voice;
+    private static final int WIDE_MICROPHONE = 120;
     private String origin;
     private String token;
     private String cameraEpoch;
@@ -82,6 +87,48 @@ public final class WideCameraActivity extends Activity {
         back.setText("Back to Hey GIG");
         back.setOnClickListener(button -> finish());
         layout.addView(back, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+        LinearLayout voicePanel = new LinearLayout(this);
+        voicePanel.setOrientation(LinearLayout.VERTICAL);
+        voicePanel.setBackgroundColor(0xEE211A17);
+        voicePanel.setPadding(18, 8, 18, 10);
+        layout.addView(voicePanel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        LinearLayout voiceControls = new LinearLayout(this);
+        voiceControls.setGravity(Gravity.CENTER_VERTICAL);
+        voicePanel.addView(voiceControls);
+        Button voiceButton = new Button(this);
+        voiceButton.setText("Voice chat");
+        voiceControls.addView(voiceButton);
+        TextView voiceState = voiceLabel(voiceControls);
+        TextView reply = voiceLabel(voicePanel);
+        TextView review = voiceLabel(voicePanel);
+        LinearLayout approvalButtons = new LinearLayout(this);
+        voicePanel.addView(approvalButtons);
+        approvalButtons.setVisibility(android.view.View.GONE);
+        Button approve = new Button(this);
+        approve.setText("Approve");
+        approvalButtons.addView(approve);
+        Button deny = new Button(this);
+        deny.setText("Deny");
+        approvalButtons.addView(deny);
+        voice = new WideVoiceChat(this, this::connect, new WideVoiceChat.Display() {
+            public void status(boolean running, String message) {
+                voiceButton.setText(running ? "End voice chat" : "Voice chat");
+                showVoiceLabel(voiceState, message);
+                if (!running) showVoiceLabel(reply, "");
+            }
+            public void review(String text, boolean canDecide) {
+                showVoiceLabel(review, text);
+                approvalButtons.setVisibility(canDecide ? android.view.View.VISIBLE : android.view.View.GONE);
+            }
+            public void reply(String message) { showVoiceLabel(reply, message); }
+        });
+        voiceButton.setOnClickListener(button -> {
+            if (!voice.isRunning() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, WIDE_MICROPHONE);
+            } else voice.toggle();
+        });
+        approve.setOnClickListener(button -> voice.decide("approve"));
+        deny.setOnClickListener(button -> voice.decide("deny"));
         setContentView(layout);
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions
             .builder(this).setEnableInternalTracer(false).createInitializationOptions());
@@ -105,6 +152,31 @@ public final class WideCameraActivity extends Activity {
         }, 8000);
     }
 
+    private static TextView voiceLabel(LinearLayout parent) {
+        TextView label = new TextView(parent.getContext());
+        label.setTextColor(android.graphics.Color.WHITE);
+        label.setPadding(12, 4, 12, 4);
+        label.setMaxLines(3);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        label.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        label.setVisibility(android.view.View.GONE);
+        parent.addView(label);
+        return label;
+    }
+
+    private static void showVoiceLabel(TextView label, String message) {
+        if (!message.contentEquals(label.getText())) label.setText(message);
+        label.setVisibility(message.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] result) {
+        super.onRequestPermissionsResult(request, permissions, result);
+        if (request != WIDE_MICROPHONE || voice == null) return;
+        if (result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED) voice.toggle();
+        else android.widget.Toast.makeText(this, "Microphone permission is required for voice chat.",
+                                           android.widget.Toast.LENGTH_SHORT).show();
+    }
+
     private HttpURLConnection connect(String path) throws java.io.IOException {
         HttpURLConnection http = (HttpURLConnection) new URL(origin + path).openConnection();
         http.setConnectTimeout(2000);
@@ -114,12 +186,12 @@ public final class WideCameraActivity extends Activity {
         return http;
     }
 
-    private static String read(HttpURLConnection http) throws java.io.IOException {
+    static String read(HttpURLConnection http, int limit) throws java.io.IOException {
         try (java.io.InputStream input = http.getInputStream()) {
             java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             for (int count; (count = input.read(buffer)) != -1;) {
-                if (body.size() + count > 65536) throw new java.io.IOException("Response too large");
+                if (body.size() + count > limit) throw new java.io.IOException("Response too large");
                 body.write(buffer, 0, count);
             }
             return new String(body.toByteArray(), StandardCharsets.UTF_8);
@@ -131,11 +203,14 @@ public final class WideCameraActivity extends Activity {
         HttpURLConnection http = null;
         try {
             http = connect("/privacy");
-            JSONObject privacy = new JSONObject(read(http));
+            JSONObject privacy = new JSONObject(read(http, 65536));
             String epoch = privacy.getString("camera_epoch");
             if (privacy.getBoolean("camera_paused") || (cameraEpoch != null && !cameraEpoch.equals(epoch))) {
                 main.post(this::finish);
-            } else cameraEpoch = epoch;
+            } else {
+                cameraEpoch = epoch;
+                if (voice != null) voice.refresh(privacy);
+            }
         } catch (Exception error) {
             fail("Wide camera disconnected.");
         } finally {
@@ -164,7 +239,7 @@ public final class WideCameraActivity extends Activity {
                 byte[] offer = peer.getLocalDescription().description.getBytes(StandardCharsets.UTF_8);
                 try (java.io.OutputStream output = http.getOutputStream()) { output.write(offer); }
                 if (http.getResponseCode() != 201) throw new java.io.IOException("WHEP " + http.getResponseCode());
-                String answer = read(http);
+                String answer = read(http, 65536);
                 if (!closed) peer.setRemoteDescription(new Sdp(),
                     new SessionDescription(SessionDescription.Type.ANSWER, answer));
             } catch (Exception error) {
@@ -210,12 +285,14 @@ public final class WideCameraActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        if (voice != null) voice.stop("");
         if (!isFinishing()) finish();
     }
 
     @Override protected void onDestroy() {
         closed = true;
         worker.shutdownNow();
+        if (voice != null) voice.close();
         if (track != null) track.removeSink(renderer);
         if (peer != null) peer.dispose();
         if (renderer != null) renderer.release();

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from gig.connector_gateway import ConnectorGateway, endpoint
 from gig.library import Library
@@ -26,6 +26,21 @@ class ConnectorGatewayTests(unittest.TestCase):
         allowed = asyncio.run(ConnectorGateway._allowed(
             client, {'inventory_find', 'orders_cancel', 'disguised_write'}))
         self.assertEqual(list(allowed), ['inventory_find'])
+
+    def test_gateway_error_cannot_be_returned_as_successful_read_data(self):
+        gateway = ConnectorGateway()
+        tool = SimpleNamespace(name='inventory_find', annotations=SimpleNamespace(
+            readOnlyHint=True, destructiveHint=False), inputSchema={'type': 'object'})
+        client = SimpleNamespace(
+            list_tools=AsyncMock(return_value=[tool]),
+            call_tool=AsyncMock(return_value=SimpleNamespace(is_error=True)),
+        )
+        session = MagicMock()
+        session.__aenter__.return_value = client
+        with patch.object(gateway, 'configuration', return_value=('https://mcp.example/mcp', 'token', {tool.name})), \
+                patch.object(gateway, '_client', return_value=session):
+            with self.assertRaisesRegex(ValueError, 'provider rejected'):
+                gateway.run(tool.name, {})
 
     def test_cleartext_is_limited_to_loopback_and_url_embedded_secrets_are_rejected(self):
         self.assertEqual(endpoint('http://127.0.0.1:4000/mcp'), 'http://127.0.0.1:4000/mcp')
@@ -75,7 +90,10 @@ class RoutinePlannerTests(unittest.TestCase):
         self.assertEqual(result['routine_draft']['state'], 'ready')
 
     def test_catalog_shows_services_and_spotify_without_gateway_cards(self):
-        entries = {entry['id']: entry for entry in self.planner.connectors(catalog=True)}
+        with patch('gig.routine_planner.drive_connection_status', return_value=('needs_setup', 'Reconnect Drive.')):
+            entries = {entry['id']: entry for entry in self.planner.connectors(catalog=True)}
+        self.assertFalse(entries['drive']['ready'])
+        self.assertEqual(entries['drive']['reason'], 'Reconnect Drive.')
         self.assertGreaterEqual(len(entries), 700)
         self.assertNotIn('anythingmcp', entries)
         self.assertNotIn('music_assistant', entries)

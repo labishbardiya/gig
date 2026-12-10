@@ -468,6 +468,15 @@ body .markdown-body li { border: 0; padding: 0; margin: .2em 0; }
 }
 .markdown-equation .katex { display: block; min-width: max-content; }
 .shared-thread small { color: var(--muted); }
+#chat-dialog { width: min(680px, calc(100vw - 32px)); max-height: min(820px, calc(100dvh - 32px)); }
+#chat-dialog[open] { display: flex; flex-direction: column; }
+#chat-thread { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-block: 0 16px; }
+#chat-thread > li:first-child { padding-top: 0; }
+#chat-thread > li:last-child { border-bottom: 0; }
+#chat-compose { margin: 0; flex: none; }
+#chat-message { min-width: 0; flex: 1; }
+#chat-status:empty { margin: 0; }
+
 @media (max-width: 420px) {
   body.companion header, body.companion .privacy-controls { gap: 6px; }
   body.companion .ask-field input { font-size: 16px; padding-inline: 8px; }
@@ -683,10 +692,21 @@ SOFTWARE.
   </form>
   <div class="reply-readout">
     <label><input type="checkbox" data-readout-preference checked> Read replies aloud</label>
+    <button id="open-chat" type="button" aria-haspopup="dialog">Chat history</button>
     <audio id="home-readout-audio" aria-label="Spoken Ask GIG reply" controls hidden></audio>
     <p id="home-readout-status" role="status"></p>
   </div>
   <p id="home-voice-status" role="status"></p>
+  <div id="home-voice-review" hidden>
+    <p id="home-voice-review-text"></p>
+    <ul id="home-voice-review-items"></ul>
+    <div class="controls">
+      <button id="home-voice-approve" type="button" hidden>Approve</button>
+      <button id="home-voice-deny" type="button" hidden>Deny</button>
+      <button type="button" data-go="approvals">Review approvals</button>
+    </div>
+    <p id="home-voice-decision-status" role="status"></p>
+  </div>
   <figure class="lens home-stage" id="home-stage">
     <span class="camera-placeholder">Waiting for the glasses camera</span>
     <img data-src="/frame/reading" id="home-camera" alt="Live view from the glasses camera">
@@ -735,6 +755,18 @@ SOFTWARE.
     <summary>Voice settings and response details</summary>
   </details>
 </section>
+<dialog class="companion-only" id="chat-dialog" aria-labelledby="chat-title">
+  <div class="dialog-heading"><h2 id="chat-title">Chat with GIG</h2>
+    <form method="dialog"><button type="submit">Close</button></form></div>
+  <p id="chat-empty">Your recent tablet and paired Telegram messages appear here.</p>
+  <ul class="shared-thread" id="chat-thread" aria-label="Recent messages" tabindex="0" hidden></ul>
+  <form class="controls" id="chat-compose">
+    <label class="visually-hidden" for="chat-message">Message GIG</label>
+    <input id="chat-message" maxlength="4000" placeholder="Message GIG" autocomplete="off" required autofocus>
+    <button type="submit">Send</button>
+  </form>
+  <p id="chat-status" role="status"></p>
+</dialog>
 <dialog class="companion-only" id="connection-drawer" aria-labelledby="connection-title">
   <div class="dialog-heading"><h2 id="connection-title">Glasses connection</h2>
     <form method="dialog"><button>Close</button></form></div>
@@ -1208,6 +1240,8 @@ let liveConversation;
 let cloudVoiceAvailable = false;
 let voicePlan;
 let voicePlanVersion = 0;
+let spokenReview;
+let spokenReviewPending = false;
 let voiceDecisionBusy = false;
 function showScreen(view, scroll = true) {
   const responseDetails = companion && view === 'assistant';
@@ -2769,12 +2803,39 @@ function renderAgentResults(turns) {
 
 let renderedThread;
 let homeHistoryFloor;
+let chatTurns = [];
+let chatVersion;
+const chatDialog = byId('chat-dialog');
+
+function renderChatHistory(scroll = false) {
+  const last = chatTurns.at(-1)?.id ?? 0;
+  const list = byId('chat-thread');
+  const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+  if (last !== chatVersion) {
+    chatVersion = last;
+    list.hidden = chatTurns.length === 0;
+    byId('chat-empty').hidden = !list.hidden;
+    renderConversationRows(list, chatTurns);
+  }
+  if (scroll || nearEnd) list.scrollTop = list.scrollHeight;
+}
+
+byId('open-chat').onclick = () => {
+  chatDialog.showModal();
+  renderChatHistory(true);
+};
+function showConversationView(view) {
+  if (chatDialog.open) chatDialog.close();
+  showScreen(view);
+}
 function renderSharedThread(turns) {
   const last = turns.at(-1)?.id ?? 0;
   const newestTelegram = turns.findLast(turn => turn.id > (renderedThread ?? last) && turn.source === 'telegram');
   if (newestTelegram && document.body.dataset.screenCurrent === 'home' && !assistantBusy) {
     readAssistantReply(newestTelegram.answer);
   }
+  chatTurns = turns;
+  if (chatDialog.open) renderChatHistory();
   homeHistoryFloor ??= last;
   if (renderedThread === last) return;
   renderedThread = last;
@@ -2782,8 +2843,12 @@ function renderSharedThread(turns) {
   const sessionTurns = turns.filter(turn => turn.id > homeHistoryFloor);
   list.hidden = sessionTurns.length === 0;
   byId('home-conversation-heading').hidden = list.hidden;
-  list.replaceChildren();
-  for (const turn of sessionTurns.slice(-8)) {
+  renderConversationRows(list, sessionTurns.slice(-8));
+}
+
+function renderConversationRows(list, turns) {
+  const fragment = document.createDocumentFragment();
+  for (const turn of turns) {
     const row = document.createElement('li');
     const prompt = document.createElement('strong');
     const channel = document.createElement('small');
@@ -2814,7 +2879,7 @@ function renderSharedThread(turns) {
       const review = document.createElement('button');
       review.type = 'button';
       review.textContent = 'Review Telegram message';
-      review.onclick = () => showScreen('approvals');
+      review.onclick = () => showConversationView('approvals');
       row.append(review);
     }
     if (turn.action?.route?.url) {
@@ -2842,7 +2907,7 @@ function renderSharedThread(turns) {
       translation.textContent = turn.action.translation_mode === 'video' ? 'Choose video' : 'Open live translation';
       translation.onclick = () => {
         byId('agent-translation-session').setAttribute('data-agent-requested', '');
-        showScreen('translation');
+        showConversationView('translation');
         if (turn.action.translation_mode === 'video') {
           byId('video-form').closest('details').open = true;
           byId('video-file').focus();
@@ -2854,11 +2919,15 @@ function renderSharedThread(turns) {
       const draft = document.createElement('button');
       draft.type = 'button';
       draft.textContent = 'Review call draft';
-      draft.onclick = () => fillCallDraft(turn.action.call_draft, true);
+      draft.onclick = () => {
+        if (chatDialog.open) chatDialog.close();
+        fillCallDraft(turn.action.call_draft, true);
+      };
       row.append(draft);
     }
-    list.append(row);
+    fragment.append(row);
   }
+  list.replaceChildren(fragment);
 }
 byId('clear-home-thread').onclick = () => {
   homeHistoryFloor = renderedThread ?? homeHistoryFloor;
@@ -2872,13 +2941,18 @@ byId('clear-home-thread').onclick = () => {
   byId('home-question').focus();
   showNotice('Conversation cleared');
 };
-byId('home-ask').onsubmit = async event => {
+byId('home-ask').onsubmit = event => {
   event.preventDefault();
-  const input = byId('home-question');
-  const status = byId('home-reply');
-  const review = byId('home-review');
-  const button = event.currentTarget.querySelector('button');
+  return submitChatMessage(byId('home-question'), byId('home-reply'),
+    event.currentTarget.querySelector('button'), byId('home-review'));
+};
+byId('chat-compose').onsubmit = event => {
+  event.preventDefault();
+  return submitChatMessage(byId('chat-message'), byId('chat-status'), event.currentTarget.querySelector('button'));
+};
+async function submitChatMessage(input, status, button, review) {
   if (connectionState !== 'Connected') {
+    if (chatDialog.open) chatDialog.close();
     byId('connection-drawer').showModal();
     return;
   }
@@ -2888,7 +2962,7 @@ byId('home-ask').onsubmit = async event => {
     return;
   }
   button.disabled = true;
-  review.hidden = true;
+  if (review) review.hidden = true;
   status.textContent = 'Checking your request…';
   try {
     const result = await runAssistant('text', { command: input.value.trim() }, true);
@@ -2899,13 +2973,14 @@ byId('home-ask').onsubmit = async event => {
     input.value = '';
     status.textContent = result.pending ? 'Reply in the Ask field to continue.' : '';
     if (result.pending) input.focus();
-    review.hidden = !(result.view || result.delivery || result.voice_plan || result.page ||
+    if (review) review.hidden = !(result.view || result.delivery || result.voice_plan || result.page ||
       result.document_sources?.length || result.drive_link || result.project_brief || result.frames_used || result.pdf);
     await refreshWorkspace();
+    if (chatDialog.open) renderChatHistory(true);
   } finally {
     button.disabled = false;
   }
-};
+}
 function fillCallDraft(draft, open) {
   byId('call-form').reset();
   byId('call-recipient').value = draft.recipient;
@@ -3255,6 +3330,67 @@ function renderVoicePlan(plan) {
   byId('voice-approve').textContent = `Approve and upload ${plan.title}`;
 }
 
+async function refreshSpokenReview(active) {
+  if (spokenReviewPending || active.mode !== 'local' || liveConversation !== active) return;
+  spokenReviewPending = true;
+  try {
+    const result = await (await workspaceRequest('/voice/approvals', undefined, AbortSignal.timeout(2500))).json();
+    if (liveConversation !== active) return;
+    const item = result.items[0];
+    const text = result.total === 1 && item
+      ? `${item.label}. Say “approve” or “deny”, or review it below.`
+      : result.total > 1 ? 'Several approvals are pending. Review them and say the type and number, such as “approve call 12”.' : '';
+    const review = byId('home-voice-review-text');
+    if (review.textContent !== text) review.textContent = text;
+    byId('home-voice-review').hidden = !text;
+    const list = byId('home-voice-review-items');
+    const items = result.total > 1
+      ? result.items.map(request => `${request.kind} ${request.id} · ${request.label}`) : [];
+    const fingerprint = JSON.stringify(items);
+    if (list.dataset.items !== fingerprint) {
+      list.dataset.items = fingerprint;
+      list.replaceChildren(...items.map(label => {
+        const row = document.createElement('li');
+        row.textContent = label;
+        return row;
+      }));
+    }
+    list.hidden = !items.length;
+    for (const id of ['home-voice-approve', 'home-voice-deny']) {
+      byId(id).hidden = result.total !== 1 || !item;
+    }
+    spokenReview = result;
+  } catch (_) {
+    spokenReview = undefined;
+    byId('home-voice-review').hidden = true;
+  } finally {
+    spokenReviewPending = false;
+  }
+}
+
+async function decideSpokenReview(decision) {
+  const active = liveConversation;
+  const reviewed = spokenReview;
+  if (!active || reviewed?.total !== 1 || voiceDecisionBusy) return;
+  voiceDecisionBusy = true;
+  const status = byId('home-voice-decision-status');
+  const buttons = ['home-voice-approve', 'home-voice-deny'].map(byId);
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    const response = await workspaceRequest('/voice/approvals', {context: reviewed.context, decision},
+      AbortSignal.timeout(5000));
+    status.textContent = (await response.json()).answer;
+    await Promise.all([refreshSpokenReview(active), refreshVoicePlan(), refreshWorkspace()]);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    voiceDecisionBusy = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+byId('home-voice-approve').onclick = () => decideSpokenReview('approve');
+byId('home-voice-deny').onclick = () => decideSpokenReview('deny');
+
 async function refreshVoicePlan() {
   const version = voicePlanVersion;
   try {
@@ -3329,6 +3465,8 @@ function endConversation(message = 'Conversation ended') {
   const active = liveConversation;
   if (!active) return;
   liveConversation = undefined;
+  spokenReview = undefined;
+  byId('home-voice-review').hidden = true;
   clearInterval(active.events);
   active.engine?.stop();
   clearAudio(byId('assistant-audio'));
@@ -3405,6 +3543,7 @@ async function startConversation(mode, origin = 'assistant') {
   if (liveConversation || microphonePaused || connectionState !== 'Connected') return;
   stopReadout();
   const active = { mode, origin, metrics: {}, cursor: 0 };
+  byId('home-voice-decision-status').textContent = '';
   liveConversation = active;
   byId('voice-metrics').hidden = true;
   setVoiceStatus(active, 'Opening microphone…');
@@ -3416,6 +3555,8 @@ async function startConversation(mode, origin = 'assistant') {
     ]);
     if (liveConversation !== active) return;
     active.cursor = baseline.cursor;
+    await refreshSpokenReview(active);
+    if (liveConversation !== active) return;
     active.engine = new VoiceSession({
       request: async (path, body) => {
         const response = await workspaceRequest(path, body, AbortSignal.timeout(12000));
@@ -3445,11 +3586,13 @@ async function startConversation(mode, origin = 'assistant') {
           showVoiceMetric(active, 'Playback stop after speech detection', performance.now() - started);
         }
         renderVoicePlan(voicePlan);
+        return spokenReview?.context;
       },
-      upload: async (clip, signal) => {
+      upload: async (clip, signal, approvalContext) => {
         const headers = { Authorization: 'Bearer ' + byId('token').value.trim(),
           'X-GIG-Conversation': conversationId, 'X-GIG-Privacy-Epoch': microphoneEpoch };
         if (activeDocument) headers['X-GIG-Active-Document'] = activeDocument;
+        if (approvalContext) headers['X-GIG-Approval-Context'] = approvalContext;
         if (byId('assistant-camera-mode').checked) headers['X-GIG-Use-Camera'] = '1';
         const response = await fetch('/assistant/tablet-voice', { method: 'POST', headers, body: clip,
           signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
@@ -3458,6 +3601,7 @@ async function startConversation(mode, origin = 'assistant') {
       },
       reply: (result, ended) => {
         ++voicePlanVersion;
+        refreshSpokenReview(active);
         byId('assistant-transcript').textContent = result.transcript || '';
         renderMarkdown(byId('assistant-answer'), result.answer);
         showCaptureSaved(result.capture);
@@ -3487,7 +3631,10 @@ async function startConversation(mode, origin = 'assistant') {
       },
     });
     await active.engine.start(mode);
-    if (liveConversation === active) active.events = setInterval(() => announceVoiceEvents(active), 1500);
+    if (liveConversation === active) active.events = setInterval(() => {
+      announceVoiceEvents(active);
+      if (!active.speaking && !active.awaitingReply) refreshSpokenReview(active);
+    }, 2000);
   } catch (error) {
     if (liveConversation === active) endConversation(error.message);
   }

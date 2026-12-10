@@ -1,4 +1,5 @@
 import json
+from io import BytesIO
 import tempfile
 import threading
 import unittest
@@ -122,6 +123,24 @@ class CallTests(unittest.TestCase):
             call, = calls.snapshot()['calls']
             self.assertEqual((call['status'], call['outcome'], call['billing_id']),
                              ('completed', 'busy', 'billing_sample'))
+
+    def test_live_submission_explains_known_rejection_and_hides_provider_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = CallProvider('fixture')
+            calls = Calls(Library(Path(tmp) / 'library.sqlite3'), provider)
+            calls.draft({'mode': 'live', 'recipient': 'Fixture', 'phone': '+12025550123', 'task': 'Say hello'})
+            calls.act({'id': 1, 'action': 'approve'})
+            response = BytesIO(b'{"error":{"code":"unsupported_language","message":"sensitive values"}}')
+            rejection = HTTPError('http://example.test/v2/calls', 422, '', {}, response)
+            with patch.object(provider, 'create', side_effect=rejection) as create:
+                calls.step(now=1)
+                calls.step(now=20)
+            create.assert_called_once()
+            self.assertTrue(response.closed)
+            call, = calls.snapshot()['calls']
+            self.assertEqual(call['status'], 'failed')
+            self.assertIn('does not support the requested language', call['error'])
+            self.assertNotIn('sensitive values', call['error'])
 
     def test_demo_deny_cancel_and_result(self):
         with tempfile.TemporaryDirectory() as tmp:

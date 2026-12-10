@@ -48,6 +48,21 @@ On the Android Home screen, **Open wide camera** starts 720p60 native playback.
 The USB source continues to supply document capture. Camera privacy stops
 capture and closes the native player.
 
+## Voice chat and approvals
+
+Tap **Voice chat** inside **Open wide camera** to talk while the video remains
+on screen. The microphone listens for short turns and speaks each reply through
+the tablet audio output. It uses the local Hey GIG voice pipeline and the same
+conversation as Home and the paired Telegram owner. Leave the player or tap
+**End voice chat** to stop recording.
+
+With a single reviewed approval, say **approve**, **go for it**, or **deny**.
+The same review also has **Approve** and **Deny** buttons. If several items await
+approval, use the local Home voice view and say the displayed type and ID,
+for example **approve call 12**. A request created or changed after the review
+requires a fresh review. Cloud voice and Telegram text do not authorize actions
+through these spoken phrases.
+
 ## Build
 
 Install JDK 17, Android SDK Platform 34, and Build Tools 34.0.0. Set `JAVA_HOME` and `ANDROID_SDK_ROOT` if installed at custom locations.

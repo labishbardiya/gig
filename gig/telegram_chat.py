@@ -122,6 +122,10 @@ class TelegramChat:
                 self.deliveries.send_next_drive_notice(
                     self.owner, lambda text: telegram_request(token, 'sendMessage', {'chat_id': self.owner, 'text': text}))
             self.mirror_tablet_turn(token)
+        except (OSError, ValueError, sqlite3.Error, http.client.HTTPException):
+            # An outgoing delivery can fail independently of incoming messages.
+            logging.getLogger(__name__).warning('Telegram conversation mirror failed.')
+        try:
             offset = self.library.telegram_offset()
             updates = telegram_request(token, 'getUpdates', {
                 'offset': offset if offset is not None else -1, 'timeout': 10 if offset is not None else 0,

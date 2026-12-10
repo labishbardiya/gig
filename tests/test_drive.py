@@ -2,7 +2,9 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from gig.drive import DriveUploadError, drive_access_token, upload_pdf
+from gig.drive import (
+    DriveAuthorizationError, DriveUploadError, drive_access_token, drive_connection_status, upload_pdf,
+)
 
 
 class DriveTests(unittest.TestCase):
@@ -15,6 +17,19 @@ class DriveTests(unittest.TestCase):
             self.assertEqual(drive_access_token(), 'first')
             self.assertEqual(drive_access_token(), 'renewed')
             self.assertEqual(fetch.call_count, 2)
+
+    def test_connection_reports_a_revoked_grant_and_picks_up_reauthorization(self):
+        rejected = ('client', 'secret', 'revoked-refresh')
+        renewed = ('client', 'secret', 'renewed-refresh')
+        with patch('gig.drive._refresh_credentials', side_effect=[rejected, rejected, renewed]), \
+                patch('gig.drive._cached_token', None), patch('gig.drive._cached_status_failure', None), \
+                patch('gig.drive._fetch_token', side_effect=[
+                    DriveAuthorizationError('Reconnect Drive on the Mac.'), ('new-token', 3600),
+                ]) as fetch:
+            self.assertEqual(drive_connection_status(), ('needs_setup', 'Reconnect Drive on the Mac.'))
+            self.assertEqual(drive_connection_status()[0], 'needs_setup')
+            self.assertEqual(drive_connection_status()[0], 'ready')
+        self.assertEqual(fetch.call_count, 2)
 
     def test_upload_uses_metadata_and_pdf_then_returns_web_link(self):
         pdf = b'%PDF-1.7\nfixture'

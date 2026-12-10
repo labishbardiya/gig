@@ -6,7 +6,7 @@ Hey GIG is a university glasses prototype with a Raspberry Pi capture unit, a Ma
 
 The [GIG equipment-readiness drill](https://github.com/labishbardiya/GIG-Assistance-and-Training/tree/prototype/readiness-drill#start-the-bench) is the team's supervised training application for entry **VK26-AU-HCI-0032**. It runs locally in a browser and pairs an equipment check with the trainee's declaration and an instructor-reviewed clip.
 
-This repository contains the glasses platform and Android companion. To try the companion, download the [v0.6.6 Android APK](https://github.com/labishbardiya/gig/releases/download/v0.6.6/hey-gig-android.apk) and connect it to your own running Hey GIG backend. The [Android setup guide](tablet/README.md) covers pairing and the [release page](https://github.com/labishbardiya/gig/releases/tag/v0.6.6) includes the checksum.
+This repository contains the glasses platform and Android companion. To try the companion, download the [latest Android APK](https://github.com/labishbardiya/gig/releases/latest/download/hey-gig-android.apk) and connect it to your own running Hey GIG backend. The [Android setup guide](tablet/README.md) covers pairing and the [release page](https://github.com/labishbardiya/gig/releases/latest) includes the checksum.
 
 | Milestone | Demonstration |
 | --- | --- |
@@ -147,8 +147,10 @@ credentials. See [Android setup](tablet/README.md) for the backend and tablet
 connection options.
 
 The tablet Home view starts with a clean session transcript on reload.
-App and Telegram share saved workspace history. A paired private Telegram bot
-mirrors new app turns as text. Set `GIG_TELEGRAM_MIRROR_APP=0` on the backend
+Open **Home → Chat history** to read the latest shared turns or send another
+message. Chat history shows saved app and paired Telegram turns with their
+source. Both entry points use the same assistant and workspace memory. The paired
+private Telegram bot mirrors new app turns as text. Set `GIG_TELEGRAM_MIRROR_APP=0` on the backend
 to keep app turns out of Telegram messages while retaining shared recall.
 
 Use the Home camera menu to capture a photo manually. QR results on Home are
@@ -358,10 +360,15 @@ account, tap **Start**, and send a short message. Run:
 python3 -m gig.provider_setup telegram-chats
 ```
 
-Use the numeric ID beside the private test chat. Prefer a dedicated test bot
-with no webhook so the command can read its recent updates.
+Use the numeric ID beside the owner’s private chat. Save it using
+`python3 -m gig.provider_setup save telegram-owner`. Use a dedicated bot with
+no active webhook. Pause the Hey GIG Telegram poller while running
+`telegram-chats` if it has already consumed the test message, then restart
+Hey GIG. To verify the owner setup, send your bot a question and look for the
+same conversation in the app.
 
-**Routes.** Enable Routes API in a Cloud project with billing enabled. Under
+**Routes.** Use a Google Maps Demo Key for supported prototypes or enable
+Routes API in a Cloud project with billing enabled. Under
 APIs & Services → Credentials, create an API key and choose **Restrict key →
 Routes API**. If this Mac has a stable public egress IP, also apply that
 server IP restriction. Save the key with the Routes command. In the app, use
@@ -551,18 +558,32 @@ rich text where supported.
 
 ### Connectors and written routines
 
-Open **Connectors** on the tablet for current setup status. To add an
-[AnythingMCP](https://anythingmcp.com/guides/getting-started) gateway, publish a
-scoped MCP server in AnythingMCP, configure read-only tools for it, and mint
-a bearer token for that server. On the Hey GIG backend, set
-`GIG_ANYTHINGMCP_URL` to its MCP endpoint (for example
-`http://127.0.0.1:4000/mcp`), and set `GIG_ANYTHINGMCP_READ_TOOLS` to the
-comma-separated names of operations Hey GIG may call. Store the token via
-`python -m gig.provider_setup save anythingmcp` or use
-`GIG_ANYTHINGMCP_TOKEN`. Remote endpoints require HTTPS. Optionally set
-`GIG_ANYTHINGMCP_SETUP_URL` to your gateway dashboard. Restart the backend
-and refresh **Connectors**. Hey GIG checks both the configured allowlist and
-the gateway's read-only declaration before a tool can be used.
+Open **Connectors** on the tablet to see enabled services and their setup
+links. Google Drive, Telegram, Google Routes, and CALL-E have native Hey GIG
+integrations. Their credentials belong on the Mac or lab PC running the
+backend. A Drive refresh grant is verified when the connector page loads.
+For the other direct services, setup status indicates that credentials were
+saved. Confirm end-to-end behavior with the intended recipient, account, or
+route when rehearsing.
+
+The upstream catalog lists services you can enable through AnythingMCP.
+For each service you want to use:
+
+1. Open its **Connect** guide. Sign in or self-host an
+   [AnythingMCP gateway](https://anythingmcp.com/guides/getting-started).
+2. Authorize the provider account in AnythingMCP, publish the required
+   operation on an MCP server, and create a scoped server Bearer token.
+3. On the Hey GIG backend, set `GIG_ANYTHINGMCP_URL` to that server's
+   MCP endpoint, such as `http://127.0.0.1:4000/mcp`. Remote endpoints
+   use HTTPS. Set `GIG_ANYTHINGMCP_READ_TOOLS` to the comma-separated
+   tool names from the published server. Each tool must be marked read-only.
+4. Save the token privately with `python3 -m gig.provider_setup save anythingmcp`
+   or set `GIG_ANYTHINGMCP_TOKEN` in the backend service environment. You can
+   also set `GIG_ANYTHINGMCP_SETUP_URL` to the gateway dashboard. If you run
+   the Mac LaunchAgent, put the URL and tool allowlist in its
+   `EnvironmentVariables` and reload the agent so the launchd process uses them.
+5. Reopen **Connectors** and verify the service shows as ready. For Spotify,
+   use the separate playback setup above and run a saved Spotify routine.
 
 In **Automations → Routines**, name the routine and write its actions. Try
 “Pause the camera and microphone, then open the library.” GIG previews the

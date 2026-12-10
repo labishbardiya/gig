@@ -13,6 +13,18 @@ from pathlib import Path
 CALL_STATUSES = {'queued', 'accepted', 'preparing', 'in_progress', 'completed', 'failed', 'cancelled'}
 RESULT_STATUSES = {'pending', 'available', 'unavailable', 'not_applicable'}
 CANCELLABLE_PROVIDER_STATES = ('queued', 'accepted', 'preparing')
+SUBMISSION_REJECTIONS = {
+    400: 'CALL-E rejected the call request (HTTP 400). Review the draft.',
+    401: 'CALL-E rejected the backend API key. Update it and restart Hey GIG.',
+    402: 'CALL-E could not bill this call. Check credits or payment in the CALL-E dashboard.',
+    403: 'The CALL-E key or account cannot place this call. Check its permissions and outbound line.',
+    422: 'CALL-E could not prepare this call. Check the number and specify the spoken language in the task.',
+}
+VALIDATION_REJECTIONS = {
+    'input_incomplete': 'CALL-E needs more information. Review the number, language and call instructions.',
+    'unsupported_region': 'CALL-E does not support this destination. Check the number and outbound line.',
+    'unsupported_language': 'CALL-E does not support the requested language for this destination.',
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls (
@@ -92,6 +104,23 @@ def local_api_key():
         return key if 0 < len(key) <= 4096 and not any(c.isspace() for c in key) else None
     except (OSError, UnicodeError):
         return None
+
+
+def submission_error(error):
+    """Explain known rejections without echoing provider response data."""
+    if isinstance(error, urllib.error.HTTPError):
+        with error:
+            message = SUBMISSION_REJECTIONS.get(error.code)
+            if message and error.code == 422:
+                try:
+                    code = json.loads(error.read(8192)).get('error', {}).get('code')
+                    if isinstance(code, str):
+                        message = VALIDATION_REJECTIONS.get(code, message)
+                except (AttributeError, OSError, ValueError):
+                    pass
+        if message:
+            return 'failed', message
+    return 'unknown', 'Submission could not be confirmed. Check CALL-E before placing another call.'
 
 
 class Calls:
@@ -199,6 +228,7 @@ class Calls:
                 except urllib.error.HTTPError as error:
                     if error.code != 409:
                         raise
+                    error.close()
                     result = self.provider.read(row['provider_id'])
                     cancel_refused = result.get('status') not in ('canceled', 'cancelled')
             else:
@@ -208,16 +238,14 @@ class Calls:
                 raise ValueError('CALL-E did not return a resource ID')
             self.save_result(row, identifier, result, now, cancel_refused=cancel_refused)
         except (OSError, ValueError, TypeError) as error:
-            code = getattr(error, 'code', None)
-            definitive = code in (400, 401, 402, 403, 422)
-            status = ('failed' if definitive else 'unknown') if creating else row['status']
+            status = row['status']
             if creating:
-                message = (f'CALL-E rejected the submission (HTTP {code}).' if definitive else
-                           'Submission could not be confirmed. Check CALL-E before placing another call.')
-            elif cancelling:
-                message = 'Cancellation could not be confirmed. Check the current call status.'
+                status, message = submission_error(error)
             else:
-                message = 'Status check failed. The backend will retry.'
+                if isinstance(error, urllib.error.HTTPError):
+                    error.close()
+                message = ('Cancellation could not be confirmed. Check the current call status.' if cancelling
+                           else 'Status check failed. The backend will retry.')
             with self.library.connect() as db:
                 db.execute("""UPDATE calls SET status=?, error=?,
                     next_check=CASE WHEN cancel_requested=1 AND NOT ? THEN 0 ELSE ? END,
