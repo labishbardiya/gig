@@ -66,6 +66,8 @@ cat > "$work/leaf.ext" <<EOF
 basicConstraints = critical,CA:FALSE
 keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer
 subjectAltName = $alt
 EOF
 if [ -f "$tls_dir/leaf.key" ]; then

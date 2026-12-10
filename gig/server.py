@@ -134,6 +134,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
     voice_jobs = VoiceJobs(library, deliveries) if library else None
     memory = PersonalMemory(library) if library else None
     frames = Frames(library)
+    oled = (0, None)
     supervisor_enabled = library is not None and os.environ.get('GIG_SUPERVISOR') == '1'
     connector_gateway = ConnectorGateway() if library else None
     routine_flows = RoutineFlows(library, lambda: frames.set_paused(True), connector_gateway) if library else None
@@ -555,7 +556,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
             if not self.authorized():
                 return self.reply(401)
             if self.path == '/privacy':
-                return self.json_reply(frames.privacy())
+                return self.json_reply({**frames.privacy(), "oled": oled[1] if time.monotonic() - oled[0] < 30 else None})
             if library and self.path == '/research/history':
                 return self.json_reply(library.recent_evidence())
             if library and self.path == '/assistant/history':
@@ -1102,8 +1103,23 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                 tools_slot.release()
 
         def do_POST(self):
+            nonlocal oled
             if not self.authorized():
                 return self.reply(401)
+            if self.path == '/navigation/oled':
+                self.connection.settimeout(5)
+                try:
+                    size = int(self.headers.get('Content-Length', '0'))
+                    if not 1 <= size <= 512:
+                        return self.reply(413)
+                    update = json.loads(self.rfile.read(size))
+                    label, distance = update['label'], update['distance']
+                    if not all(isinstance(value, str) and len(value) <= 24 for value in (label, distance)):
+                        return self.reply(400)
+                except (ValueError, TypeError, KeyError, OSError):
+                    return self.reply(400)
+                oled = (time.monotonic(), [label, distance] if label else None)
+                return self.json_reply({'ok': True})
             if captures and self.path in ('/captures', '/captures/pdf'):
                 return self.capture_reply()
             if self.path in ('/tools/research', '/tools/vision', '/tools/maps'):

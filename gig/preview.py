@@ -25,6 +25,8 @@ import json, os, select, signal, subprocess, sys, urllib.request
 payload = json.loads(sys.stdin.buffer.readline())
 env = dict(os.environ, GIG_TOKEN=payload['token'], PYTHONUNBUFFERED='1')
 children = []
+last_oled = None
+oled_available = os.access("/dev/i2c-1", os.R_OK | os.W_OK)
 
 def stop_capture():
     for child in children:
@@ -48,6 +50,7 @@ try:
         if select.select([sys.stdin], [], [], 0.5)[0] and not os.read(0, 1):
             break
         paused = False
+        cue = None
         if payload.get('privacy_url'):
             request = urllib.request.Request(payload['privacy_url'],
                 headers={'Authorization': 'Bearer ' + payload['token']})
@@ -55,8 +58,17 @@ try:
                 with urllib.request.urlopen(request, timeout=1) as response:
                     state = json.load(response)
                     paused = state.get('camera_paused', state['paused'])
+                    cue = state.get('oled')
             except (OSError, ValueError, KeyError):
                 paused = True
+        if oled_available:
+            cue = cue or ["GIG READY", ""]
+            if cue != last_oled:
+                result = subprocess.run([sys.executable, "-c", payload["oled_code"], json.dumps(cue)],
+                                        stdin=subprocess.DEVNULL, check=False)
+                last_oled = cue
+                if result.returncode:
+                    oled_available = False
         if paused:
             stop_capture()
             continue
@@ -182,7 +194,8 @@ def main():
     if args.camera in ('csi', 'both'):
         senders.append(['--source', 'csi', '--name', 'scene', '--server', destination])
     code = Path(__file__).with_name('camera.py').read_text()
-    packet = json.dumps({'token': token, 'senders': senders, 'code': code, 'privacy_url': destination + '/privacy'}) + '\n'
+    packet = json.dumps({'token': token, 'senders': senders, 'code': code, 'oled_code': Path(__file__).with_name('oled.py').read_text(),
+                         'privacy_url': destination + '/privacy'}) + '\n'
     forward = f'127.0.0.1:{args.remote_port}:127.0.0.1:{viewer.server_port}'
     command = ['ssh', '-T', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=8',
                '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',

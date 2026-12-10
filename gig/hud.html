@@ -3632,6 +3632,30 @@ function renderNavigation() {
   } }));
 }
 
+let oledDirection;
+let oledRequest = Promise.resolve();
+function publishOledDirection() {
+  if (connectionState !== 'Connected' || !oledDirection) return;
+  const update = oledDirection;
+  oledRequest = oledRequest.then(() => workspaceRequest('/navigation/oled', update)).catch(() => {});
+}
+window.addEventListener('hey-gig-navigation', ({ detail }) => {
+  const icon = maneuverIcons[detail?.maneuver];
+  const labels = { left: '← LEFT', right: '→ RIGHT', forward: '↑ STRAIGHT',
+    'slight-left': '↖ KEEP LEFT', 'slight-right': '↗ KEEP RIGHT',
+    'u-left': '↶ U-TURN', 'u-right': '↷ U-TURN' };
+  const meters = detail?.distance_meters;
+  const distance = Number.isFinite(meters)
+    ? (meters >= 1000 ? (meters / 1000).toFixed(1) + ' km' : Math.round(meters) + ' m') : '';
+  const label = !detail ? '' : icon === 'arrived'
+    ? (distance ? 'DESTINATION' : 'ARRIVED')
+    : labels[icon] || (detail.mode === 'live' && !distance ? 'WAITING FOR GPS' : 'FOLLOW ROUTE');
+  oledDirection = { label, distance };
+  publishOledDirection();
+  if (!detail) oledDirection = null;
+});
+setInterval(publishOledDirection, 10000);
+
 function clearNavigationWatch() {
   clearTimeout(navigationFixTimer);
   if (navigationWatch !== null) navigator.geolocation.clearWatch(navigationWatch);
