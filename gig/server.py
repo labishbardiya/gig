@@ -56,18 +56,20 @@ class Frames:
     def __init__(self, library=None):
         self.library = library
         self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)
         self.data = {}
         self.history = FrameHistory()
         self.capture = library.capture_privacy() if library else dict(camera=False, microphone=False)
         self.epochs = {device: uuid.uuid4().hex for device in self.capture}
 
-    def put(self, camera, jpeg):
+    def put(self, camera, jpeg, *, epoch=None):
         with self.lock:
-            if self.capture['camera']:
+            if self.capture['camera'] or (epoch is not None and self.epochs['camera'] != epoch):
                 return False
             captured_at = time.monotonic()
             self.data[camera] = (captured_at, jpeg)
             self.history.add(camera, captured_at, jpeg)
+            self.changed.notify_all()
             return True
 
     def set_paused(self, paused, device=None):
@@ -84,6 +86,7 @@ class Frames:
             if 'camera' in devices and paused:
                 self.data.clear()
                 self.history.clear()
+            self.changed.notify_all()
 
     def privacy(self, device=None):
         with self.lock:
@@ -97,6 +100,16 @@ class Frames:
         with self.lock:
             frame = self.data.get(camera)
         return frame[1] if frame and time.monotonic() - frame[0] < 5 else None
+
+    def next_frame(self, camera, previous, epoch):
+        with self.changed:
+            self.changed.wait_for(
+                lambda: self.epochs['camera'] != epoch or
+                (self.data.get(camera) or (0,))[0] > previous, timeout=2)
+            if self.capture['camera'] or self.epochs['camera'] != epoch:
+                return None
+            timestamp, jpeg = self.data.get(camera, (0, None))
+            return (timestamp, jpeg) if timestamp > previous else None
 
     def save_latest(self, captures, *, camera_epoch=None):
         with self.lock:
@@ -608,12 +621,53 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                 if pdf is None:
                     return self.reply(404)
                 return self.reply(200, pdf, 'application/pdf', f'hey-gig-{document_id}.pdf')
+            if self.path in ('/stream/scene', '/stream/reading'):
+                return self.stream_frames(self.path.rsplit('/', 1)[1])
             if self.path not in ('/frame/scene', '/frame/reading'):
                 return self.reply(404)
             if frames.privacy('camera')['paused']:
                 return self.reply(423, b'Camera preview paused.')
             jpeg = frames.get(self.path.rsplit('/', 1)[1])
             self.reply(200 if jpeg else 404, jpeg or b'', 'image/jpeg')
+
+        def stream_frames(self, camera):
+            privacy = frames.privacy('camera')
+            if privacy['paused']:
+                return self.reply(423)
+            self.connection.settimeout(3)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            previous = time.monotonic()
+            try:
+                while frame := frames.next_frame(camera, previous, privacy['epoch']):
+                    previous, jpeg = frame
+                    self.wfile.write(len(jpeg).to_bytes(4, 'big') + jpeg)
+            except OSError:
+                pass
+
+        def ingest_stream(self, camera):
+            if self.headers.get('Transfer-Encoding', '').lower() != 'chunked':
+                return self.reply(400)
+            self.connection.settimeout(3)
+            epoch = frames.privacy('camera')['epoch']
+            try:
+                while frames.privacy('camera') == {'paused': False, 'epoch': epoch}:
+                    size = int(self.rfile.readline(16).strip(), 16)
+                    if not size:
+                        return self.reply(204)
+                    if not 8 <= size <= MAX_FRAME + 4:
+                        return self.reply(413)
+                    packet = self.rfile.read(size)
+                    if (len(packet) != size or int.from_bytes(packet[:4], 'big') != size - 4
+                            or packet[4:6] != b'\xff\xd8' or packet[-2:] != b'\xff\xd9'
+                            or self.rfile.read(2) != b'\r\n'):
+                        return self.reply(400)
+                    if not frames.put(camera, packet[4:], epoch=epoch):
+                        break
+            except (ValueError, OSError):
+                return
 
         def capture_reply(self):
             try:
@@ -1106,6 +1160,8 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
             nonlocal oled
             if not self.authorized():
                 return self.reply(401)
+            if self.path in ('/stream/scene', '/stream/reading'):
+                return self.ingest_stream(self.path.rsplit('/', 1)[1])
             if self.path == '/navigation/oled':
                 self.connection.settimeout(5)
                 try:

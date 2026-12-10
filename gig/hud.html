@@ -1357,15 +1357,7 @@ function clear(camera, message) {
   }
 }
 
-async function update(camera, signal, headers) {
-  const cameraEpoch = privacyEpoch;
-  try {
-    const response = await fetch(byId(camera).dataset.src, { signal, headers, cache: 'no-store' });
-    if (!response.ok) {
-      const message = {401: 'Invalid access token', 404: 'Waiting for frames', 423: 'Preview paused'}[response.status];
-      throw new Error(message || 'Camera request failed');
-    }
-    const blob = await response.blob();
+function renderCameraFrame(camera, blob, signal, headers, cameraEpoch) {
     if (signal.aborted || privacyPaused || privacyEpoch !== cameraEpoch || connectionState !== 'Connected') return;
     if (live.has(camera)) URL.revokeObjectURL(live.get(camera).url);
     const url = URL.createObjectURL(blob);
@@ -1381,10 +1373,51 @@ async function update(camera, signal, headers) {
       byId('translation-camera').src = url;
       if (byId('assistant-camera-mode').checked) byId('assistant-camera').src = url;
       updateScanActions();
-      await autoCapture(blob, signal, headers);
+      void autoCapture(blob, signal, headers);
+    }
+}
+
+async function streamCamera(camera, signal, headers) {
+  const cameraEpoch = privacyEpoch;
+  const path = '/stream/' + camera;
+  let pending;
+  let animation = 0;
+  let reader;
+  try {
+    const response = await fetch(path, { signal, headers, cache: 'no-store' });
+    if (!response.ok) throw new Error(response.status === 423 ? 'Preview paused' : 'Waiting for frames');
+    reader = response.body.getReader();
+    let buffer = new Uint8Array(0);
+    while (!signal.aborted && privacyEpoch === cameraEpoch) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const bytes = new Uint8Array(buffer.length + value.length);
+      bytes.set(buffer);
+      bytes.set(value, buffer.length);
+      let offset = 0;
+      const lengths = new DataView(bytes.buffer);
+      while (bytes.length - offset >= 4) {
+        const size = lengths.getUint32(offset);
+        if (size < 4 || size > 2 * 1024 * 1024) throw new Error('Invalid camera frame');
+        if (bytes.length - offset < size + 4) break;
+        pending = new Blob([bytes.subarray(offset + 4, offset + size + 4)], { type: 'image/jpeg' });
+        offset += size + 4;
+      }
+      buffer = bytes.slice(offset);
+      if (pending && !animation) {
+        animation = requestAnimationFrame(() => {
+          animation = 0;
+          const frame = pending;
+          pending = undefined;
+          renderCameraFrame(camera, frame, signal, headers, cameraEpoch);
+        });
+      }
     }
   } catch (error) {
     if (!signal.aborted) clear(camera, error.message);
+  } finally {
+    cancelAnimationFrame(animation);
+    await reader?.cancel().catch(() => {});
   }
 }
 
@@ -1455,12 +1488,14 @@ async function connect() {
   byId('workspace-status').textContent = '';
   if (navigator.onLine) setConnectionState('Connecting...');
   pollWorkspace(session);
-  while (!signal.aborted) {
-    if (connectionState === 'Connected') {
-      await Promise.all(cameras.map(camera => update(camera, signal, headers)));
+  await Promise.all(cameras.map(async camera => {
+    while (!signal.aborted) {
+      if (connectionState === 'Connected' && !privacyPaused) {
+        await streamCamera(camera, signal, headers);
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
     }
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  }));
 }
 
 function stop() {

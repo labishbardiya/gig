@@ -129,6 +129,7 @@ def supervise_sender(command, packet, *, reconnect):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('pi', help='Pi SSH destination, for example gig@gig-pi.local')
+    parser.add_argument('--scene-fps', type=int, choices=range(1, 61), default=5, metavar='1–60')
     parser.add_argument('--camera', choices=['usb', 'csi', 'both'], default='usb')
     parser.add_argument('--device', default='/dev/video0', help='USB video capture device on the Pi')
     parser.add_argument('--identity-file', help='SSH private key path')
@@ -192,7 +193,7 @@ def main():
     if args.camera in ('usb', 'both'):
         senders.append(['--source', 'usb', '--device', args.device, '--name', 'reading', '--server', destination])
     if args.camera in ('csi', 'both'):
-        senders.append(['--source', 'csi', '--name', 'scene', '--server', destination])
+        senders.append(['--source', 'csi', '--name', 'scene', '--server', destination, '--fps', str(args.scene_fps)])
     code = Path(__file__).with_name('camera.py').read_text()
     packet = json.dumps({'token': token, 'senders': senders, 'code': code, 'oled_code': Path(__file__).with_name('oled.py').read_text(),
                          'privacy_url': destination + '/privacy'}) + '\n'

@@ -4,7 +4,8 @@ from contextlib import ExitStack, contextmanager
 import os
 import subprocess
 import sys
-import urllib.request
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
 
 
 def jpeg_frames(stream):
@@ -53,8 +54,9 @@ def main():
     parser.add_argument('--server', default='http://127.0.0.1:8080')
     parser.add_argument('--fps', type=float, default=5)
     args = parser.parse_args()
-    if not 0 < args.fps <= 15:
-        parser.error('fps must be greater than 0 and at most 15')
+    limit = 15 if args.source == "usb" else 60
+    if not 0 < args.fps <= limit:
+        parser.error(f"fps must be greater than 0 and at most {limit}")
     token = os.environ.get('GIG_TOKEN', '')
     if len(token) < 24:
         parser.error('Set the same GIG_TOKEN as the receiver')
@@ -68,21 +70,27 @@ def main():
         else:
             camera = stack.enter_context(capture_process([
                 'rpicam-vid', '--nopreview', '--timeout', '0', '--codec', 'mjpeg',
-                '--width', '640', '--height', '480', '--framerate', str(args.fps), '--flush', '-o', '-']))
+                '--width', '640', '--height', '480', '--framerate', str(args.fps),
+                *(['--mode', '1536:864:10', '--denoise', 'cdn_off'] if args.fps > 30 else []),
+                '--flush', '-o', '-']))
             source = camera.stdout
             ffmpeg += ['-f', 'mjpeg', '-probesize', '32', '-analyzeduration', '0',
                        '-i', 'pipe:0', '-c:v', 'copy']
         ffmpeg += ['-f', 'mpjpeg', '-flush_packets', '1', 'pipe:1']
         encoder = stack.enter_context(capture_process(ffmpeg, stdin=source))
-        endpoint = args.server.rstrip('/') + '/frame/' + args.name
-        headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'image/jpeg'}
+        server = urlsplit(args.server)
+        connection = HTTPConnection(server.hostname, server.port, timeout=5)
+        stack.callback(connection.close)
+        connection.putrequest('POST', '/stream/' + args.name)
+        connection.putheader('Authorization', 'Bearer ' + token)
+        connection.putheader('Transfer-Encoding', 'chunked')
+        connection.endheaders()
         first = True
         for frame in jpeg_frames(encoder.stdout):
-            request = urllib.request.Request(endpoint, data=frame, headers=headers)
-            with urllib.request.urlopen(request, timeout=5) as response:
-                response.read()
+            packet = len(frame).to_bytes(4, 'big') + frame
+            connection.send(f'{len(packet):x}\r\n'.encode() + packet + b'\r\n')
             if first:
-                print(f'First {args.name} frame reached the viewer.', flush=True)
+                print(f'Started {args.name} camera stream.', flush=True)
                 first = False
         raise RuntimeError(f'{args.name} camera stream ended')
 
