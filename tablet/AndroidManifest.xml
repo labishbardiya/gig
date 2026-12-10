@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.heygig.companion" android:versionCode="18" android:versionName="0.6.8">
+    package="org.heygig.companion" android:versionCode="19" android:versionName="0.6.9">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -12,6 +13,8 @@
     <application android:label="Hey GIG" android:theme="@android:style/Theme.Material.NoActionBar"
         android:networkSecurityConfig="@xml/network_security" android:allowBackup="false">
         <receiver android:name=".ReminderAlarm" android:exported="false"/>
+        <activity android:name=".WideCameraActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

@@ -181,6 +181,16 @@ public final class MainActivity extends Activity {
             return true;
         }
 
+        @JavascriptInterface public void openWideCamera(String address, String token) {
+            runOnUiThread(() -> {
+                if (backend.equals(address) && (backend + "/?companion").equals(view.getUrl())
+                        && token != null && token.length() >= 24 && token.length() <= 4096) {
+                    startActivity(new Intent(MainActivity.this, WideCameraActivity.class)
+                        .putExtra("backend", backend).putExtra("token", token));
+                }
+            });
+        }
+
         @JavascriptInterface public void saveToken(String address, String token) {
             runOnUiThread(() -> {
                 if (backend.equals(address) && (backend + "/?companion").equals(view.getUrl())

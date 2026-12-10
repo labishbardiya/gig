@@ -704,6 +704,7 @@ SOFTWARE.
       </div>
     </div>
   </figure>
+  <button id="home-wide-camera" type="button" hidden>Open wide camera</button>
   <details id="home-capture-tools">
     <summary>Capture &amp; documents</summary>
     <div class="controls">
@@ -1281,6 +1282,7 @@ if (window.HeyGigDevice?.settings) {
 
 const cameras = ['scene', 'reading'];
 let privacyPaused = false;
+let nativeScene = false;
 let privacyEpoch;
 let microphonePaused = false;
 let microphoneEpoch;
@@ -1289,6 +1291,17 @@ const privacyControls = {
   camera: { button: byId('camera-privacy'), titles: ['Pause camera', 'Resume camera'] },
   microphone: { button: byId('microphone-privacy'), titles: ['Mute microphone', 'Unmute microphone'] }
 };
+function updateWideCamera() {
+  const button = byId('home-wide-camera');
+  button.hidden = !nativeScene || !companion || !window.HeyGigDevice?.openWideCamera;
+  button.disabled = privacyPaused || connectionState !== 'Connected';
+}
+byId('home-wide-camera').onclick = () => {
+  if (!privacyPaused && connectionState === 'Connected') {
+    window.HeyGigDevice?.openWideCamera(location.origin, byId('token').value.trim());
+  }
+};
+
 function renderPrivacyControls() {
   for (const [device, { button, titles }] of Object.entries(privacyControls)) {
     const paused = device === 'camera' ? privacyPaused : microphonePaused;
@@ -1441,6 +1454,7 @@ function setConnectionState(state) {
   connectionState = state;
   byId('connection-status').textContent = state;
   byId('connection-current').textContent = state;
+  updateWideCamera();
   if (companion && document.body.dataset.screenCurrent === 'home') showNotice(state);
   updateHomeCapture();
   if (state === 'Connected' &&
@@ -2527,6 +2541,8 @@ async function refreshWorkspace() {
     privacyEpoch = cameraEpoch;
     microphoneEpoch = micEpoch;
     privacyPaused = state.privacy.camera_paused ?? state.privacy.paused;
+    nativeScene = state.native_scene === true;
+    updateWideCamera();
     microphonePaused = state.privacy.microphone_paused ?? state.privacy.paused;
     cloudVoiceAvailable = state.cloud_voice === true;
     if (cameraChanged || (privacyPaused && pages.size)) discardDrafts();

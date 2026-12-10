@@ -48,7 +48,7 @@ def capture_process(command, stdin=subprocess.DEVNULL):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--source', choices=['usb', 'csi'], required=True)
+    parser.add_argument('--source', choices=['usb', 'csi', 'rtsp'], required=True)
     parser.add_argument('--device', default='/dev/video0')
     parser.add_argument('--name', choices=['scene', 'reading'], required=True)
     parser.add_argument('--server', default='http://127.0.0.1:8080')
@@ -67,6 +67,11 @@ def main():
         if args.source == 'usb':
             ffmpeg += ['-f', 'v4l2', '-framerate', '15', '-video_size', '640x480',
                        '-i', args.device, '-vf', f'fps={args.fps}', '-c:v', 'mjpeg', '-q:v', '5']
+        elif args.source == 'rtsp':
+            ffmpeg += ['-rtsp_transport', 'tcp', '-probesize', '32768', '-analyzeduration', '0',
+                       '-threads', '1', '-skip_frame', 'nokey', '-i', args.device,
+                       '-vf', 'scale=640:-2', '-fps_mode', 'passthrough', '-c:v', 'mjpeg',
+                       '-threads', '1', '-q:v', '5']
         else:
             camera = stack.enter_context(capture_process([
                 'rpicam-vid', '--nopreview', '--timeout', '0', '--codec', 'mjpeg',

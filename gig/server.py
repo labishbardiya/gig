@@ -11,6 +11,8 @@ import subprocess
 import threading
 import time
 import uuid
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from urllib.parse import parse_qs, urlencode, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -138,7 +140,7 @@ WEB_ASSETS = {
 WEB_ASSETS = {url: (Path(__file__).parent / file).read_bytes() for url, file in WEB_ASSETS.items()}
 
 
-def make_server(host, port, token, library_path=None, voice=None, *, enable_telegram=False):
+def make_server(host, port, token, library_path=None, voice=None, *, enable_telegram=False, native_scene_port=None):
     library = Library(library_path) if library_path else None
     calls = Calls(library) if library else None
     captures = Captures(library) if library else None
@@ -590,7 +592,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                                         'plan_dependencies': [connector_gateway.status()]})
             if library and self.path == '/workspace':
                 recipients, messages = contacts.snapshot()
-                return self.json_reply({**library.snapshot(), 'privacy': frames.privacy(), 'phone': calls.snapshot(),
+                return self.json_reply({**library.snapshot(), 'privacy': frames.privacy(), 'native_scene': native_scene_port is not None, 'phone': calls.snapshot(),
                                         'deliveries': deliveries.snapshot(), 'conversation': library.conversation(), 'cloud_voice': bool(gateway and gateway.available()),
                                         'agent_routines': routine_flows.snapshot() if routine_flows else [], 'supervisor': supervisor_enabled,
                                         'telegram_paired': bool(telegram and telegram.enabled),
@@ -630,6 +632,29 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
             jpeg = frames.get(self.path.rsplit('/', 1)[1])
             self.reply(200 if jpeg else 404, jpeg or b'', 'image/jpeg')
 
+        def scene_offer(self):
+            privacy = frames.privacy('camera')
+            if privacy['paused']:
+                return self.reply(423)
+            self.connection.settimeout(5)
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 1 <= size <= 65536:
+                    return self.reply(413)
+                request = Request(f'http://127.0.0.1:{native_scene_port}/scene/whep',
+                                  data=self.rfile.read(size),
+                                  headers={'Content-Type': 'application/sdp'})
+                with urlopen(request, timeout=6) as response:
+                    answer = response.read(65537)
+                    status = response.status
+            except (ValueError, HTTPError, URLError, OSError):
+                return self.reply(503, b'Wide camera stream unavailable.')
+            if len(answer) > 65536 or status != 201:
+                return self.reply(502)
+            if frames.privacy('camera') != privacy:
+                return self.reply(423)
+            return self.reply(201, answer, 'application/sdp')
+
         def stream_frames(self, camera):
             privacy = frames.privacy('camera')
             if privacy['paused']:
@@ -650,7 +675,7 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
         def ingest_stream(self, camera):
             if self.headers.get('Transfer-Encoding', '').lower() != 'chunked':
                 return self.reply(400)
-            self.connection.settimeout(3)
+            self.connection.settimeout(8)
             epoch = frames.privacy('camera')['epoch']
             try:
                 while frames.privacy('camera') == {'paused': False, 'epoch': epoch}:
@@ -1162,6 +1187,8 @@ def make_server(host, port, token, library_path=None, voice=None, *, enable_tele
                 return self.reply(401)
             if self.path in ('/stream/scene', '/stream/reading'):
                 return self.ingest_stream(self.path.rsplit('/', 1)[1])
+            if native_scene_port and self.path == '/camera/scene/whep':
+                return self.scene_offer()
             if self.path == '/navigation/oled':
                 self.connection.settimeout(5)
                 try:

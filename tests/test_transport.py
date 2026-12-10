@@ -1,8 +1,11 @@
+import http.client
+import tempfile
 import threading
+from pathlib import Path
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from gig.server import Frames, make_server
 
 
@@ -45,6 +48,44 @@ class TransportTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+    def test_scene_offer_requires_authentication_and_respects_camera_privacy(self):
+        token = 'a' * 32
+        with tempfile.TemporaryDirectory() as folder:
+            server = make_server('127.0.0.1', 0, token, Path(folder) / 'library.sqlite3',
+                                 native_scene_port=18892)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            def post(path, body, authorized=True):
+                headers = {'Content-Type': 'application/sdp'}
+                if authorized:
+                    headers['Authorization'] = f'Bearer {token}'
+                with_connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                try:
+                    with_connection.request('POST', path, body, headers=headers)
+                    reply = with_connection.getresponse()
+                    return reply.status, reply.read()
+                finally:
+                    with_connection.close()
+
+            try:
+                with patch('gig.server.urlopen') as relay:
+                    self.assertEqual(post('/camera/scene/whep', b'offer', False)[0], 401)
+                    relay.assert_not_called()
+                    router = MagicMock()
+                    router.status = 201
+                    router.read.return_value = b'answer'
+                    relay.return_value.__enter__.return_value = router
+                    self.assertEqual(post('/camera/scene/whep', b'offer'), (201, b'answer'))
+                    self.assertEqual(relay.call_args.args[0].data, b'offer')
+                    self.assertEqual(post('/privacy', b'{"paused": true, "device": "camera"}')[0], 204)
+                    self.assertEqual(post('/camera/scene/whep', b'offer')[0], 423)
+                    relay.assert_called_once()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
 
 
 if __name__ == '__main__':

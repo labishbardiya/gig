@@ -26,6 +26,8 @@ payload = json.loads(sys.stdin.buffer.readline())
 env = dict(os.environ, GIG_TOKEN=payload['token'], PYTHONUNBUFFERED='1')
 children = []
 last_oled = None
+native_child = None
+native_failed = False
 oled_available = os.access("/dev/i2c-1", os.R_OK | os.W_OK)
 
 def stop_capture():
@@ -73,12 +75,23 @@ try:
             stop_capture()
             continue
         if not children:
+            if payload.get('native_code') and not native_failed:
+                native_child = subprocess.Popen(
+                    [sys.executable, '-c', payload['native_code'], payload['code'], payload['destination']],
+                    stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+                children.append(native_child)
             for args in payload['senders']:
+                if args[1] == 'csi' and native_child in children:
+                    continue
                 children.append(subprocess.Popen(
                     [sys.executable, '-c', payload['code'], *args],
                     stdin=subprocess.DEVNULL, env=env, start_new_session=True))
         for child in children:
             if child.poll() is not None:
+                if child is native_child:
+                    native_failed = True
+                    stop_capture()
+                    break
                 raise SystemExit(child.returncode or 1)
 finally:
     stop_capture()
@@ -129,6 +142,7 @@ def supervise_sender(command, packet, *, reconnect):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('pi', help='Pi SSH destination, for example gig@gig-pi.local')
+    parser.add_argument('--native-scene', action='store_true', help='Serve an optional 720p60 WebRTC scene feed')
     parser.add_argument('--scene-fps', type=int, choices=range(1, 61), default=5, metavar='1–60')
     parser.add_argument('--camera', choices=['usb', 'csi', 'both'], default='usb')
     parser.add_argument('--device', default='/dev/video0', help='USB video capture device on the Pi')
@@ -141,6 +155,9 @@ def main():
     parser.add_argument('--tablet-cert', type=Path)
     parser.add_argument('--tablet-key', type=Path)
     args = parser.parse_args()
+    if args.native_scene and args.camera == 'usb':
+        parser.error('--native-scene requires --camera csi or both')
+    native_port = 18892 if args.native_scene else None
     tablet_config = (args.tablet_ip, args.tablet_cert, args.tablet_key)
     if any(tablet_config) and not all(tablet_config):
         parser.error('Supply --tablet-ip, --tablet-cert, and --tablet-key together.')
@@ -163,7 +180,7 @@ def main():
     if len(token) < 24:
         parser.error("GIG_TOKEN must be at least 24 characters")
     voice = PiVoice(args.pi, args.identity_file, args.remote_port, token) if args.identity_file else None
-    viewer = make_server('127.0.0.1', args.port, token, library_path(), voice, enable_telegram=True)
+    viewer = make_server('127.0.0.1', args.port, token, library_path(), voice, enable_telegram=True, native_scene_port=native_port)
     tablet = None
     tablet_worker = None
     if args.tablet_ip:
@@ -196,11 +213,14 @@ def main():
         senders.append(['--source', 'csi', '--name', 'scene', '--server', destination, '--fps', str(args.scene_fps)])
     code = Path(__file__).with_name('camera.py').read_text()
     packet = json.dumps({'token': token, 'senders': senders, 'code': code, 'oled_code': Path(__file__).with_name('oled.py').read_text(),
-                         'privacy_url': destination + '/privacy'}) + '\n'
+                         'privacy_url': destination + '/privacy', 'destination': destination,
+                         'native_code': Path(__file__).with_name('webrtc_camera.py').read_text() if native_port else None}) + '\n'
     forward = f'127.0.0.1:{args.remote_port}:127.0.0.1:{viewer.server_port}'
     command = ['ssh', '-T', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=8',
                '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
                '-R', forward]
+    if native_port:
+        command.extend(['-L', f'127.0.0.1:{native_port}:127.0.0.1:18889'])
     if args.identity_file:
         command.extend(['-i', args.identity_file, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes'])
     command.extend([args.pi, shlex.join(['/usr/bin/python3', '-c', REMOTE])])

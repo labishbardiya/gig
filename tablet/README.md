@@ -33,6 +33,21 @@ If the installed app still points at an old address, open **Glasses connection â
 
 If an existing development build uses a different signing key, Android requires removing it before installing the release build with the same package name. Removing the app resets its device-local backend settings. The backend's documents and activity live on the computer.
 
+## Native wide-camera preview
+
+For the tested Pi 4 and IMX708 Wide setup, install the ARM64 Linux MediaMTX 1.22.1
+binary at `~/.local/share/hey-gig/mediamtx/mediamtx` on the Pi. Verify the
+[upstream release checksum](https://github.com/bluenviron/mediamtx/releases/tag/v1.22.1)
+before installing it. Add `--native-scene` to the Mac's `gig.preview`
+launcher alongside `--camera both` (or `--camera csi`).
+The tablet and Pi need a direct LAN path for UDP 18189. The authenticated
+Hey GIG backend relays signaling through the existing SSH connection.
+
+On the Android Home screen, **Open wide camera** starts 720p60 native playback.
+**Back to Hey GIG** returns to the standard preview and capture controls.
+The USB source continues to supply document capture. Camera privacy stops
+capture and closes the native player.
+
 ## Build
 
 Install JDK 17, Android SDK Platform 34, and Build Tools 34.0.0. Set `JAVA_HOME` and `ANDROID_SDK_ROOT` if installed at custom locations.
