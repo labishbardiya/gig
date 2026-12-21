@@ -1,4 +1,5 @@
 """Create searchable PDFs from ordered camera JPEGs using local tools."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -108,32 +109,44 @@ def searchable_document(pages, *, language='eng', layout='paragraph', page_langu
     if page_languages is not None and (len(page_languages) != len(pages) or
                                        any(value not in OCR_LANGUAGES for value in page_languages)):
         raise ValueError('Provide a supported OCR language for each page.')
-    options = {}
     with TemporaryDirectory(prefix='gig-ocr-') as directory:
         workspace = Path(directory)
         documents = []
         page_text = []
-        for index, page in enumerate(pages, 1):
-            image = workspace / f'page-{index}.jpg'
-            output = image.with_suffix('')
-            destination = output.with_suffix('.pdf')
-            page_language = page_languages[index - 1] if page_languages is not None else language
+        pending = []
+        options = {}
+        for index, page in enumerate(pages):
+            image = workspace / f'page-{index + 1}.jpg'
+            destination = image.with_suffix('.pdf')
+            page_language = page_languages[index] if page_languages is not None else language
             try:
                 text = _ocria_pdf(page, destination) if page_language == 'eng' else None
             except ImportError:
                 text = None
             documents.append(str(destination))
-            if text is not None:
-                page_text.append(text)
-                continue
-            if page_language not in options:
-                options[page_language] = ocr_options(page_language, layout)
-            image.write_bytes(page)
+            page_text.append(text)
+            if text is None:
+                if page_language not in options:
+                    options[page_language] = ocr_options(page_language, layout)
+                image.write_bytes(page)
+                pending.append((index, image, options[page_language]))
+
+        # Keep model-backed OCR serial. Limit native threads inside each fallback
+        # process so parallel pages do not oversubscribe small hosts.
+        def recognize(task):
+            index, image, flags = task
+            output = image.with_suffix('')
             subprocess.run(
-                ['tesseract', str(image), str(output), *options[page_language], 'pdf', 'txt'],
+                ['tesseract', str(image), str(output), *flags, 'pdf', 'txt'],
                 check=True, capture_output=True, timeout=20,
+                env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
             )
-            page_text.append(output.with_suffix('.txt').read_text(encoding='utf-8').strip())
+            return index, output.with_suffix('.txt').read_text(encoding='utf-8').strip()
+
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(len(pending), os.cpu_count() or 1, 3)) as pool:
+                for index, text in pool.map(recognize, pending):
+                    page_text[index] = text
 
         result = workspace / 'scan.pdf'
         subprocess.run(

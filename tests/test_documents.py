@@ -118,3 +118,21 @@ class DocumentScanTests(unittest.TestCase):
             library.index_existing_documents()
             self.assertEqual([(item['document'], item['page']) for item in
                               library.search_document_memory('RIGEL')], [(legacy, 2)])
+
+class ParallelDocumentTests(unittest.TestCase):
+    def test_mixed_ocr_keeps_page_order(self):
+        def fast(page, path):
+            if page == b'b':
+                path.write_bytes(b'b')
+                return 'b'
+
+        def fake(cmd, **kwargs):
+            if cmd[0] == 'qpdf':
+                Path(cmd[-1]).write_bytes(b''.join(Path(x).read_bytes() for x in cmd[3:-2]))
+                return
+            data = Path(cmd[1]).read_bytes()
+            Path(cmd[2] + '.txt').write_bytes(data)
+            Path(cmd[2] + '.pdf').write_bytes(data)
+
+        with patch('gig.ocr._ocria_pdf', side_effect=fast), patch('gig.ocr.subprocess.run', side_effect=fake):
+            self.assertEqual(searchable_document([b'a', b'b', b'c']), (b'abc', ['a', 'b', 'c']))
